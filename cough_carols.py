@@ -127,7 +127,7 @@ def read_midi(path, part=None):
     ntracks, division = int.from_bytes(data[10:12], "big"), int.from_bytes(data[12:14], "big")
     if division & 0x8000:
         sys.exit(f"{path} uses SMPTE timing, which is not supported")
-    pos, tempo, bar, parts = 14, None, 4, {}
+    pos, tempos, bar, parts, names = 14, [], 4, {}, {}
 
     def varlen(i):
         v = 0
@@ -151,8 +151,10 @@ def read_midi(path, part=None):
             if status == 0xFF:  # meta event
                 kind = data[i]
                 n, i = varlen(i + 1)
-                if kind == 0x51 and tempo is None:
-                    tempo = int.from_bytes(data[i:i + 3], "big")
+                if kind == 0x51:
+                    tempos.append((tick, int.from_bytes(data[i:i + 3], "big")))
+                elif kind == 0x03:
+                    names.setdefault(track, data[i:i + n].decode("latin-1").strip())
                 elif kind == 0x58:
                     bar = data[i] * 4 / 2 ** data[i + 1]
                 i += n
@@ -172,12 +174,17 @@ def read_midi(path, part=None):
     print(f"  {Path(path).name}: parts found")
     for n, k in enumerate(keys, 1):
         pitches = [q for _, q in parts[k]]
-        print(f"    {n}: track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
+        label = f' "{names[k[0]]}"' if names.get(k[0]) else ""
+        print(f"    {n}:{label} track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
               f"pitch range {min(pitches)}-{max(pitches)}")
     if part is None:
-        part = 1 + max(range(len(keys)), key=lambda n: len(parts[keys[n]]))
+        # Prefer a track that is labelled as the tune; otherwise the busiest one.
+        named = [n for n, k in enumerate(keys)
+                 if any(w in names.get(k[0], "").lower() for w in ("melod", "vocal", "lead", "voice"))]
+        pool, why = (named, "named as the melody") if named else (range(len(keys)), "most notes")
+        part = 1 + max(pool, key=lambda n: len(parts[keys[n]]))
         if len(keys) > 1:
-            print(f"    using part {part} (most notes); choose another with --midi-part")
+            print(f"    using part {part} ({why}); choose another with --midi-part")
     if not 1 <= part <= len(keys):
         sys.exit(f"--midi-part must be between 1 and {len(keys)}")
 
@@ -185,8 +192,27 @@ def read_midi(path, part=None):
     for tick, pitch in parts[keys[part - 1]]:
         top[tick] = max(pitch, top.get(tick, 0))
     ticks = sorted(top)
-    notes = [(top[t], (nxt - t) / division) for t, nxt in zip(ticks, ticks[1:] + [ticks[-1] + 2 * division])]
-    return dict(bpm=60e6 / (tempo or 500000), bar=bar, notes=notes)
+    # Follow tempo changes: turn ticks into seconds, then treat one second as one beat.
+    tempos = sorted(tempos) or [(0, 500000)]
+    if tempos[0][0] > 0:
+        tempos.insert(0, (0, 500000))
+
+    def seconds(tick):
+        total = 0.0
+        for (t0, us), (t1, _) in zip(tempos, tempos[1:] + [(float("inf"), 0)]):
+            if tick <= t0:
+                break
+            total += (min(tick, t1) - t0) / division * us / 1e6
+        return total
+
+    times = [seconds(t) for t in ticks] + [seconds(ticks[-1] + 2 * division)]
+    notes = [(top[t], b - a) for t, a, b in zip(ticks, times, times[1:])]
+    # Bar length in seconds, from the tempo in force for the longest stretch.
+    spans = {}
+    for (t0, us), (t1, _) in zip(tempos, tempos[1:] + [(max(ticks[-1], tempos[-1][0]) + 1, 0)]):
+        spans[us] = spans.get(us, 0) + t1 - t0
+    main = max(spans, key=spans.get)
+    return dict(bpm=60, bar=bar * main / 1e6, notes=notes)
 
 
 def load(path, highpass=False):
@@ -259,18 +285,25 @@ def estimate_pitch(x):
     return 69 + 12 * np.log2(SR / lag / 440)
 
 
+_shifted = {}  # shifted coughs already loaded this run
+
+
 def pitch_shift(x, semis, cache):
     if abs(semis) < 0.05:
         return x
-    key = hashlib.md5(x.tobytes() + f"{semis:.2f}".encode()).hexdigest()
-    out = cache / f"{key}.wav"
-    if not out.exists():
-        src = cache / f"{key}_in.wav"
-        save(src, x)
-        subprocess.run(["rubberband", "-q", "-p", f"{semis:.2f}", str(src), str(out)],
-                       check=True, capture_output=True)
-        src.unlink()
-    return load(out)
+    key = (id(x), round(semis, 2))
+    if key not in _shifted:
+        name = hashlib.md5(x.tobytes() + f"{semis:.2f}".encode()).hexdigest()
+        out = cache / f"{name}.wav"
+        if not out.exists():
+            src = cache / f"{name}_in.wav"
+            save(src, x)
+            subprocess.run(["rubberband", "-q", "-p", f"{semis:.2f}", str(src), str(out)],
+                           check=True, capture_output=True)
+            src.unlink()
+        with wave.open(str(out), "rb") as w:
+            _shifted[key] = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2") / 32767
+    return _shifted[key]
 
 
 def resonate(x, midi, amount):
