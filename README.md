@@ -93,6 +93,29 @@ python3 cough_carols.py jingle_bells silent_night
 Fast, bouncy songs work best. Songs with long held notes (Silent Night, Auld
 Lang Syne) sound sparser, because a cough cannot be held.
 
+## Using your own melody (MIDI)
+
+To cough along to a tune that is not built in, give it a MIDI file of your
+own:
+
+```
+python3 cough_carols.py --midi my_tune.mid
+```
+
+The output is named after the file (`out/<name>/my_tune.mp3` and so on). The
+tempo and time signature are read from the file.
+
+MIDI files usually hold several parts (melody, bass, chords). Each run lists
+the parts it found with their note counts and pitch ranges, and picks the one
+with the most notes. If that is not the melody, choose another by number:
+
+```
+python3 cough_carols.py --midi my_tune.mid --midi-part 2
+```
+
+Chords are reduced to their top note and drum parts are ignored. You are
+responsible for having the right to use any file you supply.
+
 ## Options
 
 | Option | Default | What it does |
@@ -100,6 +123,8 @@ Lang Syne) sound sparser, because a cough cannot be held.
 | `--tempo 1.2` | `1.0` | Speed multiplier. Above 1 is faster. |
 | `--tune 0.5` | `0` | Blends a ringing tone at each note into the cough, from 0 to 1. Makes the melody easier to hear but adds a bell-like sound. |
 | `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
+| `--midi FILE` | none | Render the melody from your own MIDI file instead of the built-in songs. |
+| `--midi-part N` | most notes | Which part of the MIDI file to use as the melody. |
 | `--coughs DIR` | `coughs/` | Folder to read recordings from. |
 | `--out DIR` | `out/` | Folder to write songs to. |
 

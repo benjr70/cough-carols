@@ -116,6 +116,79 @@ SONGS = {
 }
 
 
+def read_midi(path, part=None):
+    """Read a melody from a standard MIDI file as a song (bpm, bar, notes).
+
+    A "part" is one channel of one track. Chords are reduced to their top note.
+    """
+    data = Path(path).read_bytes()
+    if data[:4] != b"MThd":
+        sys.exit(f"{path} is not a MIDI file")
+    ntracks, division = int.from_bytes(data[10:12], "big"), int.from_bytes(data[12:14], "big")
+    if division & 0x8000:
+        sys.exit(f"{path} uses SMPTE timing, which is not supported")
+    pos, tempo, bar, parts = 14, None, 4, {}
+
+    def varlen(i):
+        v = 0
+        while True:
+            v = (v << 7) | (data[i] & 0x7F)
+            i += 1
+            if not data[i - 1] & 0x80:
+                return v, i
+
+    for track in range(ntracks):
+        if data[pos:pos + 4] != b"MTrk":
+            break
+        end = pos + 8 + int.from_bytes(data[pos + 4:pos + 8], "big")
+        i, tick, status = pos + 8, 0, 0
+        while i < end:
+            delta, i = varlen(i)
+            tick += delta
+            if data[i] & 0x80:
+                status = data[i]
+                i += 1
+            if status == 0xFF:  # meta event
+                kind = data[i]
+                n, i = varlen(i + 1)
+                if kind == 0x51 and tempo is None:
+                    tempo = int.from_bytes(data[i:i + 3], "big")
+                elif kind == 0x58:
+                    bar = data[i] * 4 / 2 ** data[i + 1]
+                i += n
+            elif status in (0xF0, 0xF7):  # sysex
+                n, i = varlen(i)
+                i += n
+            else:
+                kind, channel = status & 0xF0, status & 0x0F
+                if kind == 0x90 and data[i + 1] > 0 and channel != 9:  # note on, not drums
+                    parts.setdefault((track, channel), []).append((tick, data[i]))
+                i += 1 if kind in (0xC0, 0xD0) else 2
+        pos = end
+    if not parts:
+        sys.exit(f"No notes found in {path}")
+
+    keys = sorted(parts)
+    print(f"  {Path(path).name}: parts found")
+    for n, k in enumerate(keys, 1):
+        pitches = [q for _, q in parts[k]]
+        print(f"    {n}: track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
+              f"pitch range {min(pitches)}-{max(pitches)}")
+    if part is None:
+        part = 1 + max(range(len(keys)), key=lambda n: len(parts[keys[n]]))
+        if len(keys) > 1:
+            print(f"    using part {part} (most notes); choose another with --midi-part")
+    if not 1 <= part <= len(keys):
+        sys.exit(f"--midi-part must be between 1 and {len(keys)}")
+
+    top = {}
+    for tick, pitch in parts[keys[part - 1]]:
+        top[tick] = max(pitch, top.get(tick, 0))
+    ticks = sorted(top)
+    notes = [(top[t], (nxt - t) / division) for t, nxt in zip(ticks, ticks[1:] + [ticks[-1] + 2 * division])]
+    return dict(bpm=60e6 / (tempo or 500000), bar=bar, notes=notes)
+
+
 def load(path, highpass=False):
     # The high-pass removes mic thumps and rumble, which otherwise swamp the pitch estimate.
     filt = ["-af", "highpass=f=90,highpass=f=90"] if highpass else []
@@ -282,11 +355,19 @@ def main():
                     help="0 = raw pitch-shifted coughs, 1 = heavily tuned (more recognisable, less coughy)")
     ap.add_argument("--bells", type=float, default=0.0, help="volume of a guide bell melody under the coughs (0-1)")
     ap.add_argument("--tempo", type=float, default=1.0, help="tempo multiplier")
+    ap.add_argument("--midi", type=Path, help="render the melody from your own MIDI file instead of a built-in song")
+    ap.add_argument("--midi-part", type=int, help="which part of the MIDI file holds the melody (listed when run)")
     args = ap.parse_args()
 
     for s in args.songs:
         if s not in SONGS:
             sys.exit(f"Unknown song '{s}'. Choose from: {', '.join(SONGS)}")
+    selected = args.songs or ([] if args.midi else list(SONGS))
+    if args.midi:
+        if not args.midi.is_file():
+            sys.exit(f"MIDI file not found: {args.midi}")
+        SONGS[args.midi.stem] = read_midi(args.midi, args.midi_part)
+        selected.append(args.midi.stem)
     files = sorted(f for f in args.coughs.glob("*") if f.is_file() and not f.name.startswith("."))
     if not files:
         sys.exit(f"No recordings found in {args.coughs}")
@@ -315,7 +396,7 @@ def main():
         folder = args.out / group
         folder.mkdir(exist_ok=True)
         print(f"  {group}:")
-        for song in args.songs or SONGS:
+        for song in selected:
             mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus)
             wav = folder / f"{song}.wav"
             save(wav, mix)
