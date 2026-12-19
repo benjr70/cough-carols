@@ -178,14 +178,10 @@ def read_midi(path, part=None):
         print(f"    {n}:{label} track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
               f"pitch range {min(pitches)}-{max(pitches)}")
     if part is None:
-        part = read_midi_default(keys, parts, names, announce=len(keys) > 1)
-        # A bass line under the melody makes a song much easier to recognise.
-        bass = [n + 1 for n, k in enumerate(keys) if "bass" in names.get(k[0], "").lower() and n + 1 != part]
-        if bass:
-            part = [part, bass[0]]
+        part = "all"  # every part, layered under the melody
     chosen = list(range(1, len(keys) + 1)) if part == "all" else part if isinstance(part, list) else [part]
     if part == "all":  # lead with the part that would have been picked by default
-        lead = read_midi_default(keys, parts, names)
+        lead = read_midi_default(keys, parts, names, announce=len(keys) > 1)
         chosen.remove(lead)
         chosen.insert(0, lead)
     for c in chosen:
@@ -240,7 +236,7 @@ def read_midi_default(keys, parts, names, announce=False):
     pool, why = (named, "named as the melody") if named else (range(len(keys)), "most notes")
     part = 1 + max(pool, key=lambda n: len(parts[keys[n]]))
     if announce:
-        print(f"    using part {part} ({why}); choose another with --midi-part")
+        print(f"    lead is part {part} ({why}); choose parts yourself with --midi-part")
     return part
 
 
@@ -439,8 +435,8 @@ def main():
                     help="folder of your own MIDI files; each is rendered as an extra song")
     ap.add_argument("--midi", type=Path, help="render just this one MIDI file")
     ap.add_argument("--midi-part", type=parse_parts,
-                    help="which part of a MIDI file holds the melody (listed when run). Give several, "
-                         "like 5,1,8, to layer them with the first as the lead, or 'all'")
+                    help="which parts of a MIDI file to use (listed when run): one number, or several "
+                         "like 5,1,8 to layer them with the first as the lead. Default: all parts")
     ap.add_argument("--backing-level", type=float, default=0.5,
                     help="volume of layered backing parts relative to the lead (0-1)")
     ap.add_argument("--name", help="suffix added to output file names, to keep test renders apart")

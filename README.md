@@ -107,29 +107,24 @@ python3 cough_carols.py my_tune    # just that one
 
 The tempo and time signature are read from the file.
 
-MIDI files usually hold several parts (melody, bass, chords). Each run lists
-the parts it found in each file, with their note counts and pitch ranges, and
-uses a track labelled as the melody if there is one, otherwise the one with
-the most notes. If that is not the melody, choose another by
-number:
+MIDI files usually hold several parts (melody, bass, chords). By default all
+of them are rendered and layered together. One part is the lead and plays at
+full volume: a track labelled as the melody if there is one, otherwise the one
+with the most notes. The rest are backing: they play quieter
+(`--backing-level`) and are moved by octaves into the coughs' range.
+
+Each run lists the parts it found in each file, with their names, note counts
+and pitch ranges. To use only some of them, give their numbers with the lead
+first:
 
 ```
-python3 cough_carols.py my_tune --midi-part 2
-```
-
-If the file also has a track labelled as the bass, it is layered under the
-melody automatically.
-
-To layer several parts, list them with the lead first, or use `all`:
-
-```
-python3 cough_carols.py my_tune --midi-part 5,1,8
+python3 cough_carols.py my_tune --midi-part 5            # one part only
+python3 cough_carols.py my_tune --midi-part 5,1,8        # part 5 leads
 python3 cough_carols.py my_tune --midi-part 5,1 --backing-level 0.3 --name quiet_bass
 ```
 
-The parts after the first are backing: they play quieter (`--backing-level`)
-and are moved by octaves into the coughs' range. `--name` adds a suffix to the
-output file names so different attempts do not overwrite each other.
+`--name` adds a suffix to the output file names so different attempts do not
+overwrite each other.
 
 Chords are reduced to their top note and drum parts are ignored.
 
@@ -145,7 +140,7 @@ having the right to use any file you put there.
 | `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
 | `--midi-dir DIR` | `midi/` | Folder of your own MIDI files to render as extra songs. |
 | `--midi FILE` | none | Render just one MIDI file from anywhere on disk. |
-| `--midi-part N` | melody track, else most notes | Which part of a MIDI file to use. A list like `5,1,8` layers them, lead first; `all` layers everything. |
+| `--midi-part N` | all parts | Which parts of a MIDI file to use: one number, or a list like `5,1,8` with the lead first. |
 | `--backing-level 0.3` | `0.5` | Volume of layered backing parts relative to the lead. |
 | `--name TEXT` | none | Suffix added to output file names. |
 | `--coughs DIR` | `coughs/` | Folder to read recordings from. |
