@@ -117,6 +117,9 @@ number:
 python3 cough_carols.py my_tune --midi-part 2
 ```
 
+If the file also has a track labelled as the bass, it is layered under the
+melody automatically.
+
 To layer several parts, list them with the lead first, or use `all`:
 
 ```

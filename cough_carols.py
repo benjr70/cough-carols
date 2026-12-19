@@ -179,6 +179,10 @@ def read_midi(path, part=None):
               f"pitch range {min(pitches)}-{max(pitches)}")
     if part is None:
         part = read_midi_default(keys, parts, names, announce=len(keys) > 1)
+        # A bass line under the melody makes a song much easier to recognise.
+        bass = [n + 1 for n, k in enumerate(keys) if "bass" in names.get(k[0], "").lower() and n + 1 != part]
+        if bass:
+            part = [part, bass[0]]
     chosen = list(range(1, len(keys) + 1)) if part == "all" else part if isinstance(part, list) else [part]
     if part == "all":  # lead with the part that would have been picked by default
         lead = read_midi_default(keys, parts, names)
