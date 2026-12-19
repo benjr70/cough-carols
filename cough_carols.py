@@ -355,19 +355,29 @@ def main():
                     help="0 = raw pitch-shifted coughs, 1 = heavily tuned (more recognisable, less coughy)")
     ap.add_argument("--bells", type=float, default=0.0, help="volume of a guide bell melody under the coughs (0-1)")
     ap.add_argument("--tempo", type=float, default=1.0, help="tempo multiplier")
-    ap.add_argument("--midi", type=Path, help="render the melody from your own MIDI file instead of a built-in song")
-    ap.add_argument("--midi-part", type=int, help="which part of the MIDI file holds the melody (listed when run)")
+    ap.add_argument("--midi-dir", default=HERE / "midi", type=Path,
+                    help="folder of your own MIDI files; each is rendered as an extra song")
+    ap.add_argument("--midi", type=Path, help="render just this one MIDI file")
+    ap.add_argument("--midi-part", type=int, help="which part of a MIDI file holds the melody (listed when run)")
     args = ap.parse_args()
 
-    for s in args.songs:
-        if s not in SONGS:
-            sys.exit(f"Unknown song '{s}'. Choose from: {', '.join(SONGS)}")
-    selected = args.songs or ([] if args.midi else list(SONGS))
+    # Songs come from the built-in table plus any MIDI files in the midi folder.
+    midi_files = {f.stem: f for f in sorted(args.midi_dir.glob("*")) if f.suffix.lower() in (".mid", ".midi")}
     if args.midi:
         if not args.midi.is_file():
             sys.exit(f"MIDI file not found: {args.midi}")
-        SONGS[args.midi.stem] = read_midi(args.midi, args.midi_part)
+        midi_files[args.midi.stem] = args.midi
+    for s in args.songs:
+        if s not in SONGS and s not in midi_files:
+            sys.exit(f"Unknown song '{s}'. Choose from: {', '.join([*SONGS, *midi_files])}")
+    selected = list(args.songs)
+    if args.midi:
         selected.append(args.midi.stem)
+    elif not selected:
+        selected = list(dict.fromkeys([*SONGS, *midi_files]))
+    for name in selected:
+        if name in midi_files:
+            SONGS[name] = read_midi(midi_files[name], args.midi_part)
     files = sorted(f for f in args.coughs.glob("*") if f.is_file() and not f.name.startswith("."))
     if not files:
         sys.exit(f"No recordings found in {args.coughs}")

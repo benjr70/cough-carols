@@ -93,28 +93,33 @@ python3 cough_carols.py jingle_bells silent_night
 Fast, bouncy songs work best. Songs with long held notes (Silent Night, Auld
 Lang Syne) sound sparser, because a cough cannot be held.
 
-## Using your own melody (MIDI)
+## Using your own melodies (MIDI)
 
-To cough along to a tune that is not built in, give it a MIDI file of your
-own:
+To cough along to a tune that is not built in, put a MIDI file (`.mid` or
+`.midi`) in the `midi/` folder. Every file there is treated as an extra song,
+named after the file:
 
 ```
-python3 cough_carols.py --midi my_tune.mid
+cp ~/Downloads/my_tune.mid midi/
+python3 cough_carols.py            # built-in songs plus everything in midi/
+python3 cough_carols.py my_tune    # just that one
 ```
 
-The output is named after the file (`out/<name>/my_tune.mp3` and so on). The
-tempo and time signature are read from the file.
+The tempo and time signature are read from the file.
 
 MIDI files usually hold several parts (melody, bass, chords). Each run lists
-the parts it found with their note counts and pitch ranges, and picks the one
-with the most notes. If that is not the melody, choose another by number:
+the parts it found in each file, with their note counts and pitch ranges, and
+uses the one with the most notes. If that is not the melody, choose another by
+number:
 
 ```
-python3 cough_carols.py --midi my_tune.mid --midi-part 2
+python3 cough_carols.py my_tune --midi-part 2
 ```
 
-Chords are reduced to their top note and drum parts are ignored. You are
-responsible for having the right to use any file you supply.
+Chords are reduced to their top note and drum parts are ignored.
+
+The contents of `midi/` are not committed to git. You are responsible for
+having the right to use any file you put there.
 
 ## Options
 
@@ -123,8 +128,9 @@ responsible for having the right to use any file you supply.
 | `--tempo 1.2` | `1.0` | Speed multiplier. Above 1 is faster. |
 | `--tune 0.5` | `0` | Blends a ringing tone at each note into the cough, from 0 to 1. Makes the melody easier to hear but adds a bell-like sound. |
 | `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
-| `--midi FILE` | none | Render the melody from your own MIDI file instead of the built-in songs. |
-| `--midi-part N` | most notes | Which part of the MIDI file to use as the melody. |
+| `--midi-dir DIR` | `midi/` | Folder of your own MIDI files to render as extra songs. |
+| `--midi FILE` | none | Render just one MIDI file from anywhere on disk. |
+| `--midi-part N` | most notes | Which part of a MIDI file to use as the melody. |
 | `--coughs DIR` | `coughs/` | Folder to read recordings from. |
 | `--out DIR` | `out/` | Folder to write songs to. |
 

@@ -2,3 +2,6 @@
 coughs/
 out/
 __pycache__/
+# Your own MIDI files stay local
+midi/*
+!midi/.gitkeep
