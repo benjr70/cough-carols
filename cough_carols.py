@@ -178,20 +178,26 @@ def read_midi(path, part=None):
         print(f"    {n}:{label} track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
               f"pitch range {min(pitches)}-{max(pitches)}")
     if part is None:
-        # Prefer a track that is labelled as the tune; otherwise the busiest one.
-        named = [n for n, k in enumerate(keys)
-                 if any(w in names.get(k[0], "").lower() for w in ("melod", "vocal", "lead", "voice"))]
-        pool, why = (named, "named as the melody") if named else (range(len(keys)), "most notes")
-        part = 1 + max(pool, key=lambda n: len(parts[keys[n]]))
-        if len(keys) > 1:
-            print(f"    using part {part} ({why}); choose another with --midi-part")
-    if not 1 <= part <= len(keys):
-        sys.exit(f"--midi-part must be between 1 and {len(keys)}")
+        part = read_midi_default(keys, parts, names, announce=len(keys) > 1)
+    chosen = list(range(1, len(keys) + 1)) if part == "all" else part if isinstance(part, list) else [part]
+    if part == "all":  # lead with the part that would have been picked by default
+        lead = read_midi_default(keys, parts, names)
+        chosen.remove(lead)
+        chosen.insert(0, lead)
+    for c in chosen:
+        if not 1 <= c <= len(keys):
+            sys.exit(f"--midi-part must be between 1 and {len(keys)}")
+    if len(chosen) > 1:
+        print(f"    layering parts {', '.join(map(str, chosen))} (first is the lead)")
 
-    top = {}
-    for tick, pitch in parts[keys[part - 1]]:
-        top[tick] = max(pitch, top.get(tick, 0))
-    ticks = sorted(top)
+    tops = []
+    for c in chosen:
+        top = {}
+        for tick, pitch in parts[keys[c - 1]]:
+            top[tick] = max(pitch, top.get(tick, 0))
+        tops.append(top)
+    first = min(min(t) for t in tops)
+    last_tick = max(max(t) for t in tops)
     # Follow tempo changes: turn ticks into seconds, then treat one second as one beat.
     tempos = sorted(tempos) or [(0, 500000)]
     if tempos[0][0] > 0:
@@ -205,14 +211,33 @@ def read_midi(path, part=None):
             total += (min(tick, t1) - t0) / division * us / 1e6
         return total
 
-    times = [seconds(t) for t in ticks] + [seconds(ticks[-1] + 2 * division)]
-    notes = [(top[t], b - a) for t, a, b in zip(ticks, times, times[1:])]
+    # Every layer starts at the same moment, padded with a rest where it enters late.
+    end = seconds(last_tick + 2 * division)
+    layers = []
+    for top in tops:
+        ticks = sorted(top)
+        times = [seconds(t) for t in ticks] + [end]
+        notes = [(top[t], b - a) for t, a, b in zip(ticks, times, times[1:])]
+        lead_in = times[0] - seconds(first)
+        layers.append(([(None, lead_in)] if lead_in > 0 else []) + notes)
+    ticks = [last_tick]
     # Bar length in seconds, from the tempo in force for the longest stretch.
     spans = {}
     for (t0, us), (t1, _) in zip(tempos, tempos[1:] + [(max(ticks[-1], tempos[-1][0]) + 1, 0)]):
         spans[us] = spans.get(us, 0) + t1 - t0
     main = max(spans, key=spans.get)
-    return dict(bpm=60, bar=bar * main / 1e6, notes=notes)
+    return dict(bpm=60, bar=bar * main / 1e6, notes=layers[0], backing=layers[1:])
+
+
+def read_midi_default(keys, parts, names, announce=False):
+    """Pick the melody: a track labelled as the tune if there is one, else the busiest."""
+    named = [n for n, k in enumerate(keys)
+             if any(w in names.get(k[0], "").lower() for w in ("melod", "vocal", "lead", "voice"))]
+    pool, why = (named, "named as the melody") if named else (range(len(keys)), "most notes")
+    part = 1 + max(pool, key=lambda n: len(parts[keys[n]]))
+    if announce:
+        print(f"    using part {part} ({why}); choose another with --midi-part")
+    return part
 
 
 def load(path, highpass=False):
@@ -326,11 +351,10 @@ def bell(midi, dur):
     return (np.sin(2 * np.pi * f * t) + 0.4 * np.sin(2 * np.pi * 2.76 * f * t)) * np.exp(-t * 6) * 0.5
 
 
-def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False):
+def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False, backing_level=0.5):
     spec = SONGS[song]
     beat = 60 / (spec["bpm"] * bpm_scale)
-    notes = spec["notes"]
-    pitches = [p for p, _ in notes if p is not None]
+    pitches = [p for p, _ in spec["notes"] if p is not None]
     all_coughs = [c for coughs in people.values() for c in coughs]
 
     # Move the whole song to the key where the coughs need the least shifting.
@@ -338,45 +362,64 @@ def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False):
         return sum(min(abs(p + t - c["pitch"]) for c in all_coughs) for p in pitches)
     transpose = min(range(-24, 25), key=cost)
 
-    total = sum(d for _, d in notes) * beat + 3
+    layers = [spec["notes"], *spec.get("backing", [])]
+    total = max(sum(d for _, d in notes) for notes in layers) * beat + 3
     mix = np.zeros(int(total * SR))
     names = sorted(people)
     rng = np.random.default_rng(1225)
-    pos = -spec.get("pickup", 0)
-    last = max(i for i, (p, _) in enumerate(notes) if p is not None)
-    for i, (p, d) in enumerate(notes):
-        start = int((pos + spec.get("pickup", 0)) * beat * SR)
-        bar = int(pos // spec["bar"]) if pos >= 0 else 0
-        pos += d
-        if p is None:
-            continue
-        target = p + transpose
-        # Chorus: everyone coughs every note. Otherwise people take turns bar by
-        # bar and everyone joins in on the final note.
-        singers = names if chorus or i == last else [names[bar % len(names)]]
-        for name in singers:
-            note = target
-            if len(names) > 1:
-                # Each person sings in the octave closest to their own coughs.
-                centre = np.median([c["pitch"] for c in people[name]])
-                note += 12 * round((centre - target) / 12)
-            if chorus:
-                # Land a few milliseconds apart, like a real choir.
-                start = max(0, start + int(rng.integers(-SR // 60, SR // 60)))
-            ranked = sorted(people[name], key=lambda c: abs(note - c["pitch"]))
-            c = ranked[int(rng.integers(0, min(2, len(ranked))))]
-            y = pitch_shift(c["audio"], note - c["pitch"], cache)
-            y = resonate(y, note, tune)
-            keep = min(len(y), int((d * beat * 1.15 + 0.12) * SR))
-            y = y[:keep].copy()
-            fade = min(keep, SR // 12)
-            y[-fade:] *= np.linspace(1, 0, fade)
-            mix[start:start + keep] += y[:len(mix) - start] / np.sqrt(len(singers))
-        if bells > 0:
-            b = bell(target, d * beat) * bells
-            mix[start:start + len(b)] += b[:len(mix) - start]
+    for layer, notes in enumerate(layers):
+        gain = 1.0 if layer == 0 else backing_level
+        shift = transpose
+        if layer > 0:
+            # Backing parts keep the key but move by octaves into the coughs' range.
+            mid = np.median([p for p, _ in notes if p is not None]) + transpose
+            shift += 12 * round((np.median([c["pitch"] for c in all_coughs]) - mid) / 12)
+        pos = -spec.get("pickup", 0)
+        last = max(i for i, (p, _) in enumerate(notes) if p is not None)
+        for i, (p, d) in enumerate(notes):
+            start = int((pos + spec.get("pickup", 0)) * beat * SR)
+            bar = int(pos // spec["bar"]) if pos >= 0 else 0
+            pos += d
+            if p is None:
+                continue
+            target = p + shift
+            # Chorus: everyone coughs every note. Otherwise people take turns bar by
+            # bar (backing parts offset by one person) and all join the final note.
+            singers = names if chorus or (i == last and layer == 0) else [names[(bar + layer) % len(names)]]
+            for name in singers:
+                note = target
+                if len(names) > 1:
+                    # Each person sings in the octave closest to their own coughs.
+                    centre = np.median([c["pitch"] for c in people[name]])
+                    note += 12 * round((centre - target) / 12)
+                if chorus:
+                    # Land a few milliseconds apart, like a real choir.
+                    start = max(0, start + int(rng.integers(-SR // 60, SR // 60)))
+                ranked = sorted(people[name], key=lambda c: abs(note - c["pitch"]))
+                c = ranked[int(rng.integers(0, min(2, len(ranked))))]
+                y = pitch_shift(c["audio"], note - c["pitch"], cache)
+                y = resonate(y, note, tune)
+                keep = min(len(y), int((d * beat * 1.15 + 0.12) * SR))
+                y = y[:keep].copy()
+                fade = min(keep, SR // 12)
+                y[-fade:] *= np.linspace(1, 0, fade)
+                mix[start:start + keep] += y[:len(mix) - start] * gain / np.sqrt(len(singers))
+            if bells > 0 and layer == 0:
+                b = bell(target, d * beat) * bells
+                mix[start:start + len(b)] += b[:len(mix) - start]
     mix = mix[:int(np.nonzero(np.abs(mix) > 1e-4)[0][-1]) + SR // 4]
     return mix / np.abs(mix).max() * 0.89, transpose
+
+
+def parse_parts(text):
+    """--midi-part value: a number, several separated by commas (lead first), or 'all'."""
+    if text.strip().lower() == "all":
+        return "all"
+    try:
+        nums = [int(t) for t in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a part number, a list like 5,1,8 or 'all'")
+    return nums if len(nums) > 1 else nums[0]
 
 
 def main():
@@ -391,7 +434,12 @@ def main():
     ap.add_argument("--midi-dir", default=HERE / "midi", type=Path,
                     help="folder of your own MIDI files; each is rendered as an extra song")
     ap.add_argument("--midi", type=Path, help="render just this one MIDI file")
-    ap.add_argument("--midi-part", type=int, help="which part of a MIDI file holds the melody (listed when run)")
+    ap.add_argument("--midi-part", type=parse_parts,
+                    help="which part of a MIDI file holds the melody (listed when run). Give several, "
+                         "like 5,1,8, to layer them with the first as the lead, or 'all'")
+    ap.add_argument("--backing-level", type=float, default=0.5,
+                    help="volume of layered backing parts relative to the lead (0-1)")
+    ap.add_argument("--name", help="suffix added to output file names, to keep test renders apart")
     args = ap.parse_args()
 
     # Songs come from the built-in table plus any MIDI files in the midi folder.
@@ -440,8 +488,8 @@ def main():
         folder.mkdir(exist_ok=True)
         print(f"  {group}:")
         for song in selected:
-            mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus)
-            wav = folder / f"{song}.wav"
+            mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus, args.backing_level)
+            wav = folder / f"{song}{'_' + args.name if args.name else ''}.wav"
             save(wav, mix)
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-q:a", "2",
                             str(wav.with_suffix(".mp3"))], check=True)

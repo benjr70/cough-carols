@@ -109,12 +109,24 @@ The tempo and time signature are read from the file.
 
 MIDI files usually hold several parts (melody, bass, chords). Each run lists
 the parts it found in each file, with their note counts and pitch ranges, and
-uses the one with the most notes. If that is not the melody, choose another by
+uses a track labelled as the melody if there is one, otherwise the one with
+the most notes. If that is not the melody, choose another by
 number:
 
 ```
 python3 cough_carols.py my_tune --midi-part 2
 ```
+
+To layer several parts, list them with the lead first, or use `all`:
+
+```
+python3 cough_carols.py my_tune --midi-part 5,1,8
+python3 cough_carols.py my_tune --midi-part 5,1 --backing-level 0.3 --name quiet_bass
+```
+
+The parts after the first are backing: they play quieter (`--backing-level`)
+and are moved by octaves into the coughs' range. `--name` adds a suffix to the
+output file names so different attempts do not overwrite each other.
 
 Chords are reduced to their top note and drum parts are ignored.
 
@@ -130,7 +142,9 @@ having the right to use any file you put there.
 | `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
 | `--midi-dir DIR` | `midi/` | Folder of your own MIDI files to render as extra songs. |
 | `--midi FILE` | none | Render just one MIDI file from anywhere on disk. |
-| `--midi-part N` | most notes | Which part of a MIDI file to use as the melody. |
+| `--midi-part N` | melody track, else most notes | Which part of a MIDI file to use. A list like `5,1,8` layers them, lead first; `all` layers everything. |
+| `--backing-level 0.3` | `0.5` | Volume of layered backing parts relative to the lead. |
+| `--name TEXT` | none | Suffix added to output file names. |
 | `--coughs DIR` | `coughs/` | Folder to read recordings from. |
 | `--out DIR` | `out/` | Folder to write songs to. |
 
