@@ -1,34 +1,130 @@
 # Cough Carols
 
-Turns recordings of people coughing into Christmas songs. Each cough is
+Everyone's sick for Christmas, so make the coughing festive. Record a few
+people coughing and this turns the coughs into Christmas songs: each cough is
 pitch-shifted to a note of the melody.
 
-Needs `python3` with `numpy`, plus `ffmpeg`, `rubberband` and (for recording)
-PipeWire's `pw-record`.
+## What you need
 
-## Record
+- Python 3 with `numpy`
+- `ffmpeg` (reads and writes audio)
+- `rubberband` (the command-line pitch shifter)
+- `pw-record` to record with the included script (comes with PipeWire, which
+  most current Linux desktops already use). Not needed if you record some
+  other way.
+
+Install:
+
+| System | Command |
+| --- | --- |
+| Arch / CachyOS | `sudo pacman -S python-numpy ffmpeg rubberband` |
+| Debian / Ubuntu | `sudo apt install python3-numpy ffmpeg rubberband-cli` |
+| Fedora | `sudo dnf install python3-numpy ffmpeg rubberband` |
+| macOS (Homebrew) | `brew install numpy ffmpeg rubberband` |
+
+Then get the code:
+
+```
+git clone https://github.com/benjr70/cough-carols.git
+cd cough-carols
+```
+
+## 1. Record the coughs
+
+One recording per person, named after them:
 
 ```
 ./record.sh maria
 ```
 
-Cough 5-10 times, about a second apart, then press Ctrl+C. This saves
-`coughs/maria.wav`. One file per person; any format ffmpeg reads works, so
-phone recordings can be dropped into `coughs/` too.
+Cough, then press Ctrl+C to stop. This saves `coughs/maria.wav`. Running it
+again with the same name replaces that person's recording.
 
-## Render
+For the best results:
+
+- Cough 6-10 times, leaving about a second of silence between coughs. They are
+  split apart automatically, and the silence is how it tells them apart.
+- Vary them: high, low, short, long. More variety means less repetition.
+- Use a quiet room, and stay close to the microphone but not right on it
+  (breath hitting the mic makes a thump).
+
+No PipeWire, or recording on a phone? Record any way you like and put the file
+in the `coughs/` folder (create it if needed). Any format ffmpeg can read
+works: wav, mp3, m4a, ogg and so on. The file name, minus its extension, is
+used as the person's name. Every file in `coughs/` counts as a separate
+person, so keep only one file each.
+
+## 2. Make the songs
 
 ```
-python3 cough_carols.py                 # every song
-python3 cough_carols.py jingle_bells    # just one
+python3 cough_carols.py
 ```
 
-Output goes to `out/`:
+This renders every song for everyone in `coughs/`, as both `.mp3` and `.wav`,
+into `out/`:
 
-- `out/<name>/` - each person solo
-- `out/everyone_turns/` - people take turns bar by bar
-- `out/everyone_chorus/` - everyone coughs every note together
+| Folder | What it is |
+| --- | --- |
+| `out/<name>/` | That person coughing the songs solo |
+| `out/everyone_turns/` | People take turns, swapping each bar, and all cough the last note |
+| `out/everyone_chorus/` | Everyone coughs every note together, each in their own octave |
 
-Options: `--tempo 1.2` changes speed, `--tune 0.5` blends in a resonance at
-each note (more recognisable, less coughy), `--bells 0.2` adds a quiet guide
-melody. Run with `--help` for the song list.
+The two `everyone` folders only appear when there are two or more people.
+
+Play one with any audio player, for example:
+
+```
+ffplay -nodisp -autoexit out/everyone_chorus/jingle_bells.mp3
+```
+
+To render only some songs, name them:
+
+```
+python3 cough_carols.py jingle_bells silent_night
+```
+
+## Songs
+
+`jingle_bells`, `deck_the_halls`, `joy_to_the_world`, `we_wish_you`,
+`carol_of_the_bells`, `jolly_old_st_nicholas`, `good_king_wenceslas`,
+`angels_we_have_heard`, `god_rest_ye_merry`, `we_three_kings`,
+`o_christmas_tree`, `silent_night`, `auld_lang_syne`
+
+Fast, bouncy songs work best. Songs with long held notes (Silent Night, Auld
+Lang Syne) sound sparser, because a cough cannot be held.
+
+## Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--tempo 1.2` | `1.0` | Speed multiplier. Above 1 is faster. |
+| `--tune 0.5` | `0` | Blends a ringing tone at each note into the cough, from 0 to 1. Makes the melody easier to hear but adds a bell-like sound. |
+| `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
+| `--coughs DIR` | `coughs/` | Folder to read recordings from. |
+| `--out DIR` | `out/` | Folder to write songs to. |
+
+`python3 cough_carols.py --help` shows the same list.
+
+## If something goes wrong
+
+- **"No recordings found"**: the `coughs/` folder is empty or missing. Record
+  someone first.
+- **"no coughs detected"** or fewer coughs found than you made: the recording
+  is too quiet, the room too noisy, or the coughs too close together. Record
+  again, louder and with clearer gaps. The number found is printed for each
+  person at the start of a run.
+- **The tune is hard to recognise**: coughs are mostly noise, so the melody is
+  carried as much by rhythm as by pitch. Record more varied coughs, or try
+  `--tune 0.4` or `--bells 0.2`.
+- **`record.sh` fails with "pw-record: not found"**: your system does not use
+  PipeWire. Record another way and copy the file into `coughs/`.
+
+## Adding a song
+
+Songs live in the `SONGS` table near the top of `cough_carols.py`. Each is a
+tempo (`bpm`), beats per bar (`bar`), an optional `pickup` (beats before the
+first full bar), and a list of `(note, beats)` pairs, where the note is a MIDI
+number (60 is middle C) or `None` for a rest. The key does not matter: each
+song is moved automatically to whatever key suits the coughs best.
+
+All included melodies are in the public domain.
