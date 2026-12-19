@@ -113,6 +113,12 @@ full volume: a track labelled as the melody if there is one, otherwise the one
 with the most notes. The rest are backing: they play quieter
 (`--backing-level`) and are moved by octaves into the coughs' range.
 
+The balance between backing parts follows the file: each part's loudness is
+worked out from its note velocities and its channel volume settings, and shown
+as the "mix level" in the part list. `--flat-mix` ignores this and plays all
+backing parts equally loud. Parts that simply double another part (the same
+rhythm recorded twice, such as left and right copies) are skipped.
+
 Each run lists the parts it found in each file, with their names, note counts
 and pitch ranges. To use only some of them, give their numbers with the lead
 first:
@@ -142,6 +148,7 @@ having the right to use any file you put there.
 | `--midi FILE` | none | Render just one MIDI file from anywhere on disk. |
 | `--midi-part N` | all parts | Which parts of a MIDI file to use: one number, or a list like `5,1,8` with the lead first. |
 | `--backing-level 0.3` | `0.5` | Volume of layered backing parts relative to the lead. |
+| `--flat-mix` | off | Ignore the volume levels stored in a MIDI file. |
 | `--name TEXT` | none | Suffix added to output file names. |
 | `--coughs DIR` | `coughs/` | Folder to read recordings from. |
 | `--out DIR` | `out/` | Folder to write songs to. |

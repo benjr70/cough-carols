@@ -10,6 +10,7 @@ Put one audio file per person in ./coughs (any format ffmpeg reads). Each file
 can hold several coughs; they are split apart automatically.
 """
 import argparse
+import bisect
 import hashlib
 import subprocess
 import sys
@@ -128,6 +129,7 @@ def read_midi(path, part=None):
     if division & 0x8000:
         sys.exit(f"{path} uses SMPTE timing, which is not supported")
     pos, tempos, bar, parts, names = 14, [], 4, {}, {}
+    velocities, controls = {}, {}  # note velocities per part; volume/expression changes per channel
 
     def varlen(i):
         v = 0
@@ -165,18 +167,38 @@ def read_midi(path, part=None):
                 kind, channel = status & 0xF0, status & 0x0F
                 if kind == 0x90 and data[i + 1] > 0 and channel != 9:  # note on, not drums
                     parts.setdefault((track, channel), []).append((tick, data[i]))
+                    velocities.setdefault((track, channel), []).append(data[i + 1])
+                elif kind == 0xB0 and data[i] in (7, 11):  # channel volume, expression
+                    controls.setdefault((channel, data[i]), []).append((tick, data[i + 1]))
                 i += 1 if kind in (0xC0, 0xD0) else 2
         pos = end
     if not parts:
         sys.exit(f"No notes found in {path}")
 
     keys = sorted(parts)
+
+    def control(channel, number, tick, default):
+        """Value of a channel controller at a moment in the song."""
+        events = sorted(controls.get((channel, number), []))
+        n = bisect.bisect_right(events, (tick, 128))
+        return events[n - 1][1] if n else default
+
+    # How loud the file mixes each part: note velocity times the channel's volume
+    # and expression settings, on the squared curve MIDI synths use.
+    levels = {}
+    for k in keys:
+        loud = [(v / 127) ** 2 * (control(k[1], 7, t, 100) * control(k[1], 11, t, 127) / 127 ** 2) ** 2
+                for (t, _), v in zip(parts[k], velocities[k])]
+        levels[k] = float(np.mean(loud))
+    loudest = max(levels.values())
+    levels = {k: max(v / loudest, 0.05) for k, v in levels.items()}
+
     print(f"  {Path(path).name}: parts found")
     for n, k in enumerate(keys, 1):
         pitches = [q for _, q in parts[k]]
         label = f' "{names[k[0]]}"' if names.get(k[0]) else ""
         print(f"    {n}:{label} track {k[0] + 1} channel {k[1] + 1}, {len(pitches)} notes, "
-              f"pitch range {min(pitches)}-{max(pitches)}")
+              f"pitch range {min(pitches)}-{max(pitches)}, mix level {levels[k]:.0%}")
     if part is None:
         part = "all"  # every part, layered under the melody
     chosen = list(range(1, len(keys) + 1)) if part == "all" else part if isinstance(part, list) else [part]
@@ -184,6 +206,16 @@ def read_midi(path, part=None):
         lead = read_midi_default(keys, parts, names, announce=len(keys) > 1)
         chosen.remove(lead)
         chosen.insert(0, lead)
+        # Drop doubled parts (the same rhythm recorded twice, e.g. left and right).
+        seen, unique = [], []
+        for c in chosen:
+            rhythm = sorted({t for t, _ in parts[keys[c - 1]]})
+            if rhythm in seen:
+                print(f"    skipping part {c}: it doubles another part")
+                continue
+            seen.append(rhythm)
+            unique.append(c)
+        chosen = unique
     for c in chosen:
         if not 1 <= c <= len(keys):
             sys.exit(f"--midi-part must be between 1 and {len(keys)}")
@@ -226,7 +258,8 @@ def read_midi(path, part=None):
     for (t0, us), (t1, _) in zip(tempos, tempos[1:] + [(max(ticks[-1], tempos[-1][0]) + 1, 0)]):
         spans[us] = spans.get(us, 0) + t1 - t0
     main = max(spans, key=spans.get)
-    return dict(bpm=60, bar=bar * main / 1e6, notes=layers[0], backing=layers[1:])
+    return dict(bpm=60, bar=bar * main / 1e6, notes=layers[0], backing=layers[1:],
+                levels=[levels[keys[c - 1]] for c in chosen])
 
 
 def read_midi_default(keys, parts, names, announce=False):
@@ -351,7 +384,7 @@ def bell(midi, dur):
     return (np.sin(2 * np.pi * f * t) + 0.4 * np.sin(2 * np.pi * 2.76 * f * t)) * np.exp(-t * 6) * 0.5
 
 
-def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False, backing_level=0.5):
+def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False, backing_level=0.5, file_mix=True):
     spec = SONGS[song]
     beat = 60 / (spec["bpm"] * bpm_scale)
     pitches = [p for p, _ in spec["notes"] if p is not None]
@@ -368,7 +401,9 @@ def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False, backin
     names = sorted(people)
     rng = np.random.default_rng(1225)
     for layer, notes in enumerate(layers):
-        gain = 1.0 if layer == 0 else backing_level
+        # Backing parts keep the balance the MIDI file gives them, relative to the lead.
+        levels = spec.get("levels") if file_mix else None
+        gain = 1.0 if layer == 0 else backing_level * (levels[layer] / levels[0] if levels else 1.0)
         shift = transpose
         if layer > 0:
             # Backing parts keep the key but move by octaves into the coughs' range.
@@ -439,6 +474,8 @@ def main():
                          "like 5,1,8 to layer them with the first as the lead. Default: all parts")
     ap.add_argument("--backing-level", type=float, default=0.5,
                     help="volume of layered backing parts relative to the lead (0-1)")
+    ap.add_argument("--flat-mix", action="store_true",
+                    help="ignore the volume levels stored in a MIDI file and play all backing parts equally loud")
     ap.add_argument("--name", help="suffix added to output file names, to keep test renders apart")
     args = ap.parse_args()
 
@@ -488,7 +525,8 @@ def main():
         folder.mkdir(exist_ok=True)
         print(f"  {group}:")
         for song in selected:
-            mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus, args.backing_level)
+            mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus, args.backing_level,
+                             not args.flat_mix)
             wav = folder / f"{song}{'_' + args.name if args.name else ''}.wav"
             save(wav, mix)
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-q:a", "2",
