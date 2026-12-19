@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Cough Carols: turn recordings of people coughing into Christmas songs.
+
+Usage:
+    python3 cough_carols.py                    # every song, coughs from ./coughs
+    python3 cough_carols.py jingle_bells       # one song
+    python3 cough_carols.py --tune 0.8 --bells 0.2
+
+Put one audio file per person in ./coughs (any format ffmpeg reads). Each file
+can hold several coughs; they are split apart automatically.
+"""
+import argparse
+import hashlib
+import subprocess
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+
+SR = 44100
+HERE = Path(__file__).resolve().parent
+
+# (midi note, beats). All melodies are public domain.
+E, G, C, D, F = 64, 67, 60, 62, 65
+SONGS = {
+    "jingle_bells": dict(bpm=200, bar=4, notes=[
+        (E, 1), (E, 1), (E, 2), (E, 1), (E, 1), (E, 2),
+        (E, 1), (G, 1), (C, 1.5), (D, .5), (E, 4),
+        (F, 1), (F, 1), (F, 1.5), (F, .5), (F, 1), (E, 1), (E, 1), (E, .5), (E, .5),
+        (E, 1), (D, 1), (D, 1), (E, 1), (D, 2), (G, 2),
+        (E, 1), (E, 1), (E, 2), (E, 1), (E, 1), (E, 2),
+        (E, 1), (G, 1), (C, 1.5), (D, .5), (E, 4),
+        (F, 1), (F, 1), (F, 1.5), (F, .5), (F, 1), (E, 1), (E, 1), (E, .5), (E, .5),
+        (G, 1), (G, 1), (F, 1), (D, 1), (C, 4),
+    ]),
+    "deck_the_halls": dict(bpm=170, bar=4, notes=(
+        [(67, 1.5), (65, .5), (64, 1), (62, 1), (60, 1), (62, 1), (64, 1), (60, 1),
+         (62, .5), (64, .5), (65, .5), (62, .5), (64, 1.5), (62, .5), (60, 1), (59, 1), (60, 2), (None, 2)] * 2
+        + [(62, 1.5), (64, .5), (65, 1), (62, 1), (64, 1.5), (65, .5), (67, 1), (62, 1),
+           (64, .5), (66, .5), (67, 1), (69, .5), (71, .5), (72, 1), (71, 1), (69, 1), (67, 2), (None, 2),
+           (67, 1.5), (65, .5), (64, 1), (62, 1), (60, 1), (62, 1), (64, 1), (60, 1),
+           (69, .5), (69, .5), (69, .5), (69, .5), (67, 1.5), (65, .5), (64, 1), (62, 1), (60, 2)])),
+    "joy_to_the_world": dict(bpm=120, bar=4, notes=[
+        (72, 1), (71, .75), (69, .25), (67, 1.5), (65, .5), (64, 1), (62, 1), (60, 1.5),
+        (67, .5), (69, 1.5), (69, .5), (71, 1.5), (71, .5), (72, 1.5),
+        (72, .5), (72, .5), (71, .5), (69, .5), (67, .5), (67, .75), (65, .25), (64, .5),
+        (72, .5), (72, .5), (71, .5), (69, .5), (67, .5), (67, .75), (65, .25), (64, .5),
+        (64, .5), (64, .5), (64, .5), (64, .5), (64, .25), (65, .25), (67, 1.5),
+        (65, .25), (64, .25), (62, .5), (62, .5), (62, .5), (62, .25), (64, .25), (65, 1.5),
+        (64, .25), (62, .25), (60, .5), (72, 1), (69, .5), (67, .75), (65, .25), (64, .5), (65, .5),
+        (64, 1), (62, 1), (60, 2),
+    ]),
+    "we_wish_you": dict(bpm=180, bar=3, pickup=1, notes=(
+        [(67, 1),
+         (72, 1), (72, .5), (74, .5), (72, .5), (71, .5), (69, 1), (69, 1), (69, 1),
+         (74, 1), (74, .5), (76, .5), (74, .5), (72, .5), (71, 1), (67, 1), (67, 1),
+         (76, 1), (76, .5), (77, .5), (76, .5), (74, .5), (72, 1), (69, 1), (67, .5), (67, .5),
+         (69, 1), (74, 1), (71, 1), (72, 2)] * 2)),
+    "carol_of_the_bells": dict(bpm=190, bar=3, notes=(
+        [(70, 1), (69, .5), (70, .5), (67, 1)] * 8
+        + [(74, 1), (72, .5), (74, .5), (70, 1)] * 4
+        + [(79, 1), (79, .5), (79, .5), (77, .5), (75, .5), (74, 1), (74, .5), (74, .5), (72, .5), (70, .5),
+           (72, 1), (72, .5), (72, .5), (74, .5), (72, .5), (67, 1), (67, .5), (67, .5), (67, 1)]
+        + [(70, 1), (69, .5), (70, .5), (67, 1)] * 2 + [(67, 3)])),
+    "jolly_old_st_nicholas": dict(bpm=190, bar=4, notes=(
+        [(71, 1)] * 4 + [(69, 1), (69, 1), (69, 2)] + [(67, 1)] * 4 + [(71, 4)]
+        + [(64, 1)] * 4 + [(62, 1), (62, 1), (67, 2), (69, 1), (67, 1), (69, 1), (71, 1), (69, 4)]
+        + [(71, 1)] * 4 + [(69, 1), (69, 1), (69, 2)] + [(67, 1)] * 4 + [(71, 4)]
+        + [(64, 1)] * 4 + [(62, 1), (62, 1), (67, 2), (69, 1), (67, 1), (69, 1), (71, 1), (67, 4)])),
+    "good_king_wenceslas": dict(bpm=180, bar=4, notes=(
+        [(67, 1), (67, 1), (67, 1), (69, 1), (67, 1), (67, 1), (62, 2),
+         (64, 1), (62, 1), (64, 1), (66, 1), (67, 2), (67, 2)] * 2
+        + [(74, 1), (72, 1), (71, 1), (69, 1), (71, 1), (69, 1), (67, 2),
+           (64, 1), (62, 1), (64, 1), (66, 1), (67, 2), (67, 2),
+           (62, 1), (62, 1), (64, 1), (66, 1), (67, 1), (67, 1), (69, 2),
+           (74, 1), (72, 1), (71, 1), (69, 1), (67, 2), (72, 2), (67, 4)])),
+    "angels_we_have_heard": dict(bpm=170, bar=4, notes=(
+        [(69, 1), (69, 1), (69, 1), (72, 1), (72, 1.5), (70, .5), (69, 2),
+         (69, 1), (67, 1), (69, 1), (72, 1), (69, 1.5), (67, .5), (65, 2)] * 2
+        + [(72, 2), (74, .5), (72, .5), (70, .5), (69, .5), (70, 2), (72, .5), (70, .5), (69, .5), (67, .5),
+           (69, 2), (70, .5), (69, .5), (67, .5), (65, .5), (67, 3), (60, 1),
+           (65, 1), (67, 1), (69, 1), (70, 1), (69, 2), (67, 2)] * 2
+        + [(65, 4)])),
+    "god_rest_ye_merry": dict(bpm=190, bar=4, pickup=1, notes=(
+        [(64, 1), (64, 1), (71, 1), (71, 1), (69, 1), (67, 1), (66, 1), (64, 1), (62, 1),
+         (64, 1), (66, 1), (67, 1), (69, 1), (71, 3)] * 2
+        + [(71, 1), (72, 1), (69, 1), (71, 1), (72, 1), (74, 1), (76, 1), (71, 1), (69, 1),
+           (67, 1), (64, 1), (66, 1), (67, 1), (69, 2), (67, 1), (69, 1),
+           (71, 2), (72, 1), (71, 1), (71, 1), (69, 1), (67, 1), (66, 1), (64, 2), (67, .5), (66, .5), (64, 1),
+           (69, 2), (67, 1), (69, 1), (71, 1), (72, 1), (74, 1), (76, 1),
+           (71, 1), (69, 1), (67, 1), (66, 1), (64, 3)])),
+    "we_three_kings": dict(bpm=200, bar=3, notes=(
+        [(71, 2), (69, 1), (67, 2), (64, 1), (66, 1), (67, 1), (66, 1), (64, 3)] * 2
+        + [(67, 2), (67, 1), (69, 2), (69, 1), (71, 2), (71, 1), (74, 1), (72, 1), (71, 1),
+           (69, 1), (71, 1), (69, 1), (67, 2), (66, 1), (64, 3)])),
+    "o_christmas_tree": dict(bpm=120, bar=3, pickup=1, notes=(
+        [(60, 1), (65, .75), (65, .25), (65, 1), (67, 1), (69, .75), (69, .25), (69, 1.5), (69, .5),
+         (67, .5), (69, .5), (70, 1), (64, 1), (67, 1), (65, 1)] * 2
+        + [(None, .5), (72, .5), (72, .5), (69, .5), (74, 1.5), (72, .5), (72, .5), (70, .5), (70, 1.5), (70, .5),
+           (70, .5), (67, .5), (72, 1.5), (70, .5), (70, .5), (69, .5), (69, 1),
+           (60, 1), (65, .75), (65, .25), (65, 1), (67, 1), (69, .75), (69, .25), (69, 1.5), (69, .5),
+           (67, .5), (69, .5), (70, 1), (64, 1), (67, 1), (65, 2)])),
+    "silent_night": dict(bpm=110, bar=3, notes=(
+        [(67, 1.5), (69, .5), (67, 1), (64, 3)] * 2
+        + [(74, 2), (74, 1), (71, 3), (72, 2), (72, 1), (67, 3)]
+        + [(69, 2), (69, 1), (72, 1.5), (71, .5), (69, 1), (67, 1.5), (69, .5), (67, 1), (64, 3)] * 2
+        + [(74, 2), (74, 1), (77, 1.5), (74, .5), (71, 1), (72, 3), (76, 3),
+           (72, 1), (67, 1), (64, 1), (67, 1.5), (65, .5), (62, 1), (60, 3)])),
+    "auld_lang_syne": dict(bpm=130, bar=4, pickup=1, notes=[
+        (60, 1), (65, 1.5), (65, .5), (65, 1), (69, 1), (67, 1.5), (65, .5), (67, 1), (69, 1),
+        (65, 1.5), (65, .5), (69, 1), (72, 1), (74, 3),
+        (74, 1), (72, 1.5), (69, .5), (69, 1), (65, 1), (67, 1.5), (65, .5), (67, 1), (69, 1),
+        (65, 1.5), (62, .5), (62, 1), (60, 1), (65, 3),
+    ]),
+}
+
+
+def load(path, highpass=False):
+    # The high-pass removes mic thumps and rumble, which otherwise swamp the pitch estimate.
+    filt = ["-af", "highpass=f=90,highpass=f=90"] if highpass else []
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), *filt, "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+        check=True, capture_output=True).stdout
+    return np.frombuffer(raw, dtype=np.float32).astype(np.float64)
+
+
+def save(path, x):
+    pcm = (np.clip(x, -1, 1) * 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(pcm.tobytes())
+
+
+def split_coughs(x):
+    """Cut a recording into individual coughs by loudness."""
+    hop = SR // 100
+    n = len(x) // hop
+    if n < 5:
+        return []
+    rms = np.sqrt((x[:n * hop].reshape(n, hop) ** 2).mean(axis=1))
+    thresh = max(0.1 * rms.max(), 4 * np.percentile(rms, 20))
+    loud = rms > thresh
+    segs, start, quiet = [], None, 0
+    for i, on in enumerate(list(loud) + [False] * 12):
+        if on:
+            start = i if start is None else start
+            quiet = 0
+        elif start is not None:
+            quiet += 1
+            if quiet > 10:  # 100 ms of silence ends the cough
+                segs.append((start, i - quiet + 1))
+                start = None
+    out = []
+    for a, b in segs:
+        if (b - a) < 6:  # shorter than 60 ms: a click, not a cough
+            continue
+        s = max(0, a * hop - SR // 50)
+        e = min(len(x), b * hop + SR // 12, s + int(1.2 * SR))
+        seg = x[s:e].copy()
+        fade = SR // 200
+        seg[:fade] *= np.linspace(0, 1, fade)
+        seg[-fade * 4:] *= np.linspace(1, 0, fade * 4)
+        out.append(seg / (np.abs(seg).max() + 1e-9) * 0.9)
+    return out
+
+
+def estimate_pitch(x):
+    """Rough pitch of a cough (midi), from autocorrelation of its loudest part."""
+    win = 4096
+    if len(x) > win:
+        env = np.convolve(x ** 2, np.ones(win), "valid")
+        i = int(env.argmax())
+        x = x[i:i + win]
+    x = (x - x.mean()) * np.hanning(len(x))
+    spec = np.abs(np.fft.rfft(x, 4 * len(x))) ** 2
+    ac = np.fft.irfft(spec)
+    lo, hi = SR // 500, SR // 90  # search 90-500 Hz
+    seg = ac[lo - 1:hi + 1]
+    peaks = np.nonzero((seg[1:-1] > seg[:-2]) & (seg[1:-1] >= seg[2:]))[0]
+    if len(peaks) == 0:
+        return 57.0  # no pitch found: assume a mid-range cough
+    lag = lo + int(peaks[seg[1:-1][peaks].argmax()])
+    return 69 + 12 * np.log2(SR / lag / 440)
+
+
+def pitch_shift(x, semis, cache):
+    if abs(semis) < 0.05:
+        return x
+    key = hashlib.md5(x.tobytes() + f"{semis:.2f}".encode()).hexdigest()
+    out = cache / f"{key}.wav"
+    if not out.exists():
+        src = cache / f"{key}_in.wav"
+        save(src, x)
+        subprocess.run(["rubberband", "-q", "-p", f"{semis:.2f}", str(src), str(out)],
+                       check=True, capture_output=True)
+        src.unlink()
+    return load(out)
+
+
+def resonate(x, midi, amount):
+    """Blend in a comb filter ringing at the note, so the cough sings the pitch."""
+    if amount <= 0:
+        return x
+    f0 = 440 * 2 ** ((midi - 69) / 12)
+    padded = np.concatenate([x, np.zeros(SR // 2)])
+    freqs = np.fft.rfftfreq(len(padded), 1 / SR)
+    g = 0.985
+    comb = np.fft.irfft(np.fft.rfft(padded) / (1 - g * np.exp(-2j * np.pi * freqs / f0)), len(padded))
+    comb *= np.abs(x).max() / (np.abs(comb).max() + 1e-9)
+    dry = np.concatenate([x, np.zeros(SR // 2)])
+    return (1 - amount) * dry + amount * comb
+
+
+def bell(midi, dur):
+    t = np.arange(int(min(dur + 0.4, 1.5) * SR)) / SR
+    f = 440 * 2 ** ((midi + 12 - 69) / 12)
+    return (np.sin(2 * np.pi * f * t) + 0.4 * np.sin(2 * np.pi * 2.76 * f * t)) * np.exp(-t * 6) * 0.5
+
+
+def render(song, people, tune, bells, cache, bpm_scale=1.0, chorus=False):
+    spec = SONGS[song]
+    beat = 60 / (spec["bpm"] * bpm_scale)
+    notes = spec["notes"]
+    pitches = [p for p, _ in notes if p is not None]
+    all_coughs = [c for coughs in people.values() for c in coughs]
+
+    # Move the whole song to the key where the coughs need the least shifting.
+    def cost(t):
+        return sum(min(abs(p + t - c["pitch"]) for c in all_coughs) for p in pitches)
+    transpose = min(range(-24, 25), key=cost)
+
+    total = sum(d for _, d in notes) * beat + 3
+    mix = np.zeros(int(total * SR))
+    names = sorted(people)
+    rng = np.random.default_rng(1225)
+    pos = -spec.get("pickup", 0)
+    last = max(i for i, (p, _) in enumerate(notes) if p is not None)
+    for i, (p, d) in enumerate(notes):
+        start = int((pos + spec.get("pickup", 0)) * beat * SR)
+        bar = int(pos // spec["bar"]) if pos >= 0 else 0
+        pos += d
+        if p is None:
+            continue
+        target = p + transpose
+        # Chorus: everyone coughs every note. Otherwise people take turns bar by
+        # bar and everyone joins in on the final note.
+        singers = names if chorus or i == last else [names[bar % len(names)]]
+        for name in singers:
+            note = target
+            if len(names) > 1:
+                # Each person sings in the octave closest to their own coughs.
+                centre = np.median([c["pitch"] for c in people[name]])
+                note += 12 * round((centre - target) / 12)
+            if chorus:
+                # Land a few milliseconds apart, like a real choir.
+                start = max(0, start + int(rng.integers(-SR // 60, SR // 60)))
+            ranked = sorted(people[name], key=lambda c: abs(note - c["pitch"]))
+            c = ranked[int(rng.integers(0, min(2, len(ranked))))]
+            y = pitch_shift(c["audio"], note - c["pitch"], cache)
+            y = resonate(y, note, tune)
+            keep = min(len(y), int((d * beat * 1.15 + 0.12) * SR))
+            y = y[:keep].copy()
+            fade = min(keep, SR // 12)
+            y[-fade:] *= np.linspace(1, 0, fade)
+            mix[start:start + keep] += y[:len(mix) - start] / np.sqrt(len(singers))
+        if bells > 0:
+            b = bell(target, d * beat) * bells
+            mix[start:start + len(b)] += b[:len(mix) - start]
+    mix = mix[:int(np.nonzero(np.abs(mix) > 1e-4)[0][-1]) + SR // 4]
+    return mix / np.abs(mix).max() * 0.89, transpose
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("songs", nargs="*", help=f"songs to render (default all): {', '.join(SONGS)}")
+    ap.add_argument("--coughs", default=HERE / "coughs", type=Path, help="folder with one audio file per person")
+    ap.add_argument("--out", default=HERE / "out", type=Path)
+    ap.add_argument("--tune", type=float, default=0.0,
+                    help="0 = raw pitch-shifted coughs, 1 = heavily tuned (more recognisable, less coughy)")
+    ap.add_argument("--bells", type=float, default=0.0, help="volume of a guide bell melody under the coughs (0-1)")
+    ap.add_argument("--tempo", type=float, default=1.0, help="tempo multiplier")
+    args = ap.parse_args()
+
+    for s in args.songs:
+        if s not in SONGS:
+            sys.exit(f"Unknown song '{s}'. Choose from: {', '.join(SONGS)}")
+    files = sorted(f for f in args.coughs.glob("*") if f.is_file() and not f.name.startswith("."))
+    if not files:
+        sys.exit(f"No recordings found in {args.coughs}")
+
+    people = {}
+    for f in files:
+        coughs = [dict(audio=a, pitch=estimate_pitch(a)) for a in split_coughs(load(f, highpass=True))]
+        if not coughs:
+            print(f"  {f.name}: no coughs detected (too quiet?) - skipped")
+            continue
+        people[f.stem] = coughs
+        print(f"  {f.stem}: {len(coughs)} coughs, pitches "
+              + " ".join(f"{c['pitch']:.0f}" for c in coughs))
+    if not people:
+        sys.exit("No usable coughs.")
+
+    args.out.mkdir(exist_ok=True)
+    cache = args.out / ".cache"
+    cache.mkdir(exist_ok=True)
+    # One folder per person, plus two group versions when there is more than one person.
+    groups = {name: (False, {name: coughs}) for name, coughs in people.items()}
+    if len(people) > 1:
+        groups["everyone_turns"] = (False, people)
+        groups["everyone_chorus"] = (True, people)
+    for group, (chorus, members) in groups.items():
+        folder = args.out / group
+        folder.mkdir(exist_ok=True)
+        print(f"  {group}:")
+        for song in args.songs or SONGS:
+            mix, tr = render(song, members, args.tune, args.bells, cache, args.tempo, chorus)
+            wav = folder / f"{song}.wav"
+            save(wav, mix)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-q:a", "2",
+                            str(wav.with_suffix(".mp3"))], check=True)
+            print(f"    wrote {wav.with_suffix('.mp3')}  ({len(mix) / SR:.0f}s, transposed {tr:+d} semitones)")
+
+if __name__ == "__main__":
+    main()
