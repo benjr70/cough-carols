@@ -4,7 +4,8 @@
 Usage:
     python3 cough_carols.py                    # every song, coughs from ./coughs
     python3 cough_carols.py jingle_bells       # one song
-    python3 cough_carols.py --tune 0.8 --bells 0.2
+    python3 cough_carols.py --tune 0.35        # blend in a tone so the tune is clearer
+    python3 cough_carols.py my_tune            # a MIDI file of your own, from ./midi
 
 Put one audio file per person in ./coughs (any format ffmpeg reads). Each file
 can hold several coughs; they are split apart automatically.

@@ -83,6 +83,18 @@ To render only some songs, name them:
 python3 cough_carols.py jingle_bells silent_night
 ```
 
+Coughs are mostly noise, so on their own they carry a tune weakly. Adding
+`--tune 0.35` blends a ringing tone at each note's pitch into the cough, which
+makes songs much easier to recognise:
+
+```
+python3 cough_carols.py --tune 0.35
+```
+
+`0` (the default) is the raw pitch-shifted cough, and `1` is all tone and
+barely a cough. Around `0.35` is a good balance; from about `0.5` up it starts
+to sound like a bell playing along.
+
 ## Songs
 
 `jingle_bells`, `deck_the_halls`, `joy_to_the_world`, `we_wish_you`,
@@ -132,6 +144,19 @@ python3 cough_carols.py my_tune --midi-part 5,1 --backing-level 0.3 --name quiet
 `--name` adds a suffix to the output file names so different attempts do not
 overwrite each other.
 
+Tips for getting a recognisable result:
+
+- Add `--tune 0.35`.
+- Check which part was chosen as the lead. When the tracks have no helpful
+  names, the part with the most notes is used, and that is often a rhythm part
+  and not the tune. Put the right one first with `--midi-part`.
+- If it sounds cluttered, use fewer parts (melody plus bass is a good start)
+  or turn the backing down with `--backing-level 0.25`. Many files store every
+  part at the same volume, so the file's own mix does not always help.
+
+A full song with every part can take a few minutes to render, more with
+`--tune`. A single part takes seconds.
+
 Chords are reduced to their top note and drum parts are ignored.
 
 The contents of `midi/` are not committed to git. You are responsible for
@@ -142,7 +167,7 @@ having the right to use any file you put there.
 | Option | Default | What it does |
 | --- | --- | --- |
 | `--tempo 1.2` | `1.0` | Speed multiplier. Above 1 is faster. |
-| `--tune 0.5` | `0` | Blends a ringing tone at each note into the cough, from 0 to 1. Makes the melody easier to hear but adds a bell-like sound. |
+| `--tune 0.35` | `0` | Blends a ringing tone at each note into the cough, from 0 to 1. Makes the melody easier to hear; higher values sound bell-like. |
 | `--bells 0.2` | `0` | Volume, 0 to 1, of a quiet bell melody played under the coughs as a guide. |
 | `--midi-dir DIR` | `midi/` | Folder of your own MIDI files to render as extra songs. |
 | `--midi FILE` | none | Render just one MIDI file from anywhere on disk. |
@@ -165,7 +190,7 @@ having the right to use any file you put there.
   person at the start of a run.
 - **The tune is hard to recognise**: coughs are mostly noise, so the melody is
   carried as much by rhythm as by pitch. Record more varied coughs, or try
-  `--tune 0.4` or `--bells 0.2`.
+  `--tune 0.35` or `--bells 0.2`.
 - **`record.sh` fails with "pw-record: not found"**: your system does not use
   PipeWire. Record another way and copy the file into `coughs/`.
 
